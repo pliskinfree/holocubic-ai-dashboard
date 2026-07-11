@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "holocubic-ai-dashboard"
+version = "0.2.0"
+description = "Standalone Mac service and HoloCubic app for displaying local AI quota status."
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = [
+  "cryptography>=42.0,<47.0",
+]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+
+[project.optional-dependencies]
+oracle = ["oci>=2.180.0"]
+
+[project.scripts]
+holocubic-dashboard = "holocubic_dashboard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,16 @@
+.DS_Store
+.idea/
+.vscode/
+*.log
+.venv/
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+runtime/
+
+# Local runtime configuration can contain a bearer token.
+package/config.json
+package/runtime.json
+mac/config.json

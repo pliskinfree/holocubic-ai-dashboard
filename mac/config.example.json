@@ -1,0 +1,27 @@
+{
+  "usage": {
+    "refresh_seconds": 1800,
+    "claude_enabled": true,
+    "codex_enabled": true,
+    "gemini_enabled": true
+  },
+  "weather": {
+    "enabled": false,
+    "location": "",
+    "latitude": null,
+    "longitude": null,
+    "refresh_seconds": 1800
+  },
+  "oracle_cost": {
+    "enabled": false,
+    "config_file": "~/.oci/config",
+    "profile": "DEFAULT",
+    "currency": "USD",
+    "refresh_hour": 0
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8788,
+    "access_token": ""
+  }
+}

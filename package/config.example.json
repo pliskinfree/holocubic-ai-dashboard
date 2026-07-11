@@ -1,0 +1,5 @@
+{
+  "service_url": "http://your-mac.local:8788",
+  "access_token": "",
+  "poll_seconds": 5
+}
