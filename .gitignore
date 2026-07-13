@@ -10,6 +10,10 @@ __pycache__/
 *.py[cod]
 runtime/
 
+# Generated from third-party Petdex artwork. These files are local-only and
+# are not covered by this project's MIT license.
+package/pets/
+
 # Local runtime configuration can contain a bearer token.
 package/config.json
 package/runtime.json

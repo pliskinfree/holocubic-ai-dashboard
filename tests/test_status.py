@@ -15,8 +15,8 @@ class StatusTests(unittest.TestCase):
         report = UsageReport(
             provider="claude",
             windows=(
-                UsageWindow("5H", 80.4, 19.6, None),
-                UsageWindow("7D", 65.2, 34.8, None),
+                UsageWindow("5H", 80.4, 19.6, datetime(2026, 7, 12, 1, 30)),
+                UsageWindow("7D", 65.2, 34.8, datetime(2026, 7, 16, 8, 0)),
             ),
             updated_at=datetime(2026, 7, 11, 20, 0),
             identity_label="person@example.com",
@@ -30,6 +30,8 @@ class StatusTests(unittest.TestCase):
         )
         self.assertEqual(payload["usage"]["claude"]["five_hour_percent"], 80)
         self.assertEqual(payload["usage"]["claude"]["weekly_percent"], 65)
+        self.assertIn("2026-07-12T01:30", payload["usage"]["claude"]["five_hour_resets_at"])
+        self.assertIn("2026-07-16T08:00", payload["usage"]["claude"]["weekly_resets_at"])
         self.assertEqual(payload["oracle_cost"]["month_to_date_amount"], 1.23)
         self.assertEqual(payload["weather"]["temperature_c"], 23.4)
         text = json.dumps(payload)

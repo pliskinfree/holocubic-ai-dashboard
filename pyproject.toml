@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "holocubic-ai-dashboard"
-version = "0.2.0"
-description = "Standalone Mac service and HoloCubic app for displaying local AI quota status."
+version = "0.3.9"
+description = "Standalone Mac service and HoloCubic app for Claude/Codex activity and quota status."
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"

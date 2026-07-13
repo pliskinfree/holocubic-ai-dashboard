@@ -1,5 +1,5 @@
 name = AI Dashboard
 kind = app
 entry = main.lua
-description = Claude, Codex, Gemini usage and Oracle cost dashboard
-version = 0.2.0
+description = Dual Claude and Codex activity robots, usage, reset time, Oracle cost and weather
+version = 0.3.9

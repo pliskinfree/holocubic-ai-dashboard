@@ -12,7 +12,7 @@ Mac 服务只读取当前 macOS 用户已经拥有的本地登录状态，不要
 
 ## Gemini / Antigravity
 
-从 Antigravity 的本地 DevTools 目标或日志定位本机 quota 服务，再使用本地 CSRF token 请求 Gemini Models 配额。Antigravity 必须保持运行；它关闭时只影响 Gemini，不影响 Claude 和 Codex。
+实验性可选 Provider，公开配置默认关闭。它从 Antigravity 的本地 DevTools 目标或日志定位本机 quota 服务，再使用本地 CSRF token 请求 Gemini Models 配额。当前 HoloCubic UI 不显示 Gemini；仅在自行扩展客户端时启用。Antigravity 关闭只影响该 Provider，不影响 Claude 和 Codex。
 
 ## Weather
 

@@ -6,13 +6,13 @@ if previous and previous.stop then
 end
 
 local APP = {
-  VERSION = "2026-07-11-ai-dashboard-v2.0",
+  VERSION = "2026-07-13-ai-dashboard-v3.9.0",
   APP_DIR = "/sd/apps/ai_dashboard",
   CONFIG_PATH = "/sd/apps/ai_dashboard/config.json",
   DEFAULT_SERVICE_URL = "http://your-mac.local:8788",
   SCREEN_W = 320,
   SCREEN_H = 240,
-  PAGE_COUNT = 3,
+  PAGE_COUNT = 4,
 }
 _G.AI_DASHBOARD_APP = APP
 
@@ -37,8 +37,8 @@ local FONT = {
 }
 
 local C = {
-  bg = 0x07111F,
-  header = 0x0B1727,
+  bg = 0x0D0F12,
+  header = 0x16191E,
   card = 0x101E31,
   card_alt = 0x14253A,
   line = 0x213752,
@@ -48,6 +48,16 @@ local C = {
   blue = 0x63A8FF,
   cyan = 0x54D7E5,
   violet = 0xB18CFF,
+  claude = 0xD46C4D,
+  claude_secondary = 0xE4B9A5,
+  claude_card = 0x211815,
+  claude_line = 0x673727,
+  claude_track = 0x4A2C24,
+  codex = 0x0AA37F,
+  codex_secondary = 0xA9DED2,
+  codex_card = 0x0A211C,
+  codex_line = 0x17604D,
+  codex_track = 0x16483C,
   green = 0x4DD697,
   yellow = 0xF0B85A,
   red = 0xFF6B78,
@@ -72,6 +82,7 @@ APP.config = {
   service_url = APP.DEFAULT_SERVICE_URL,
   access_token = "",
   poll_seconds = 5,
+  activity_poll_ms = 1000,
 }
 APP.state = {
   page = 1,
@@ -83,6 +94,15 @@ APP.state = {
   last_success_ms = nil,
   snapshot = nil,
   schema_version = nil,
+  activity_inflight = false,
+  activity_available = false,
+  activity_last_success_ms = nil,
+  activity = {
+    state = "idle",
+    source = "codex",
+    event = "idle",
+  },
+  activity_frame = 0,
 }
 
 local function call(fn, ...)
@@ -202,7 +222,21 @@ local function set_visible(id, visible)
   end
 end
 
-local function quota_color(value, status)
+local function file_exists(path)
+  if not file or not file.exists then return false end
+  local ok, exists = pcall_fn(file.exists, path)
+  return ok and exists and true or false
+end
+
+local function pet_sd_path(name, state)
+  return APP.APP_DIR .. "/pets/" .. name .. "/" .. state .. ".gif"
+end
+
+local function pet_lvgl_path(name, state)
+  return "/apps/ai_dashboard/pets/" .. name .. "/" .. state .. ".gif"
+end
+
+local function quota_color(value, status, accent)
   if status == "error" or status == "waiting" then
     return C.dim
   end
@@ -215,18 +249,19 @@ local function quota_color(value, status)
   end
   if pct < 20 then return C.red end
   if pct < 50 then return C.yellow end
-  return C.green
+  return accent or C.green
 end
 
-local function create_progress(parent, x, y, width, height, accent)
+local function create_progress(parent, x, y, width, height, accent, track_color)
   local progress = { width = width, height = height, native = false }
+  local track = track_color or C.track
   if lv_bar_create and lv_bar_set_range and lv_bar_set_value then
     local id = lv_bar_create(parent)
     reset_obj(id)
     call(lv_obj_set_pos, id, x, y)
     call(lv_obj_set_size, id, width, height)
     call(lv_bar_set_range, id, 0, 100)
-    call(lv_obj_set_style_bg_color, id, C.track, MAIN_STYLE)
+    call(lv_obj_set_style_bg_color, id, track, MAIN_STYLE)
     call(lv_obj_set_style_bg_opa, id, 255, MAIN_STYLE)
     call(lv_obj_set_style_border_width, id, 0, MAIN_STYLE)
     call(lv_obj_set_style_radius, id, height, MAIN_STYLE)
@@ -240,7 +275,7 @@ local function create_progress(parent, x, y, width, height, accent)
     return progress
   end
 
-  progress.obj = create_panel(parent, x, y, width, height, C.track, height, nil)
+  progress.obj = create_panel(parent, x, y, width, height, track, height, nil)
   progress.fill = create_panel(progress.obj, 0, 0, 1, height, accent or C.green, height, nil)
   return progress
 end
@@ -289,6 +324,7 @@ local function load_config()
     APP.config.access_token = cfg.access_token
   end
   APP.config.poll_seconds = math_floor(clamp(cfg.poll_seconds or 5, 2, 60))
+  APP.config.activity_poll_ms = math_floor(clamp(cfg.activity_poll_ms or 1000, 500, 5000))
 end
 
 local function api_url(path)
@@ -305,6 +341,137 @@ local function time_text(value, with_seconds)
   local text = text_or(value, "")
   local pattern = with_seconds and "T(%d%d:%d%d:%d%d)" or "T(%d%d:%d%d)"
   return text:match(pattern) or "--"
+end
+
+local function iso_time_parts(value)
+  local text = text_or(value, "")
+  local year, month, day, hour, minute, second = text:match(
+    "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):?(%d*)"
+  )
+  if not year then return nil end
+  local offset_sign, offset_hour, offset_minute = text:match("([+-])(%d%d):(%d%d)$")
+  local offset_seconds = 0
+  if offset_sign then
+    offset_seconds = ((tonumber_fn(offset_hour) or 0) * 60 + (tonumber_fn(offset_minute) or 0)) * 60
+    if offset_sign == "-" then offset_seconds = -offset_seconds end
+  end
+  return {
+    year = tonumber_fn(year),
+    month = tonumber_fn(month),
+    day = tonumber_fn(day),
+    hour = tonumber_fn(hour),
+    min = tonumber_fn(minute),
+    sec = tonumber_fn(second) or 0,
+    offset_seconds = offset_seconds,
+  }
+end
+
+local function normalize_time_parts(t)
+  if type(t) ~= "table" then return nil end
+  local year = tonumber_fn(t.year)
+  local month = tonumber_fn(t.month or t.mon)
+  local day = tonumber_fn(t.day)
+  local hour = tonumber_fn(t.hour) or 0
+  local minute = tonumber_fn(t.min) or 0
+  local second = tonumber_fn(t.sec) or 0
+  if not year or year < 2024 or not month or month < 1 or month > 12
+    or not day or day < 1 or day > 31 then
+    return nil
+  end
+  return {
+    year = year,
+    month = month,
+    day = day,
+    hour = hour,
+    min = minute,
+    sec = second,
+  }
+end
+
+local function current_time_parts(offset_seconds)
+  local time_mod = rawget(_G, "time")
+  if time_mod and time_mod.getlocal then
+    local ok, t = pcall_fn(time_mod.getlocal)
+    if ok then
+      local normalized = normalize_time_parts(t)
+      if normalized then return normalized end
+    end
+  end
+
+  if os and os.date then
+    local ok, t = pcall_fn(os.date, "*t")
+    if ok then
+      local normalized = normalize_time_parts(t)
+      if normalized then return normalized end
+    end
+  end
+
+  local rtc = rawget(_G, "rtctime")
+  if rtc and rtc.get and rtc.epoch2cal then
+    local ok_get, epoch = pcall_fn(rtc.get)
+    if ok_get and type(epoch) == "number" and epoch > 0 then
+      local ok_cal, year, month, day, hour, minute, second = pcall_fn(
+        rtc.epoch2cal,
+        epoch + (tonumber_fn(offset_seconds) or 0)
+      )
+      if ok_cal then
+        return normalize_time_parts({
+          year = year,
+          month = month,
+          day = day,
+          hour = hour,
+          min = minute,
+          sec = second,
+        })
+      end
+    end
+  end
+  return nil
+end
+
+local MONTH_DAYS_BEFORE = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 }
+
+local function is_leap_year(year)
+  return year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)
+end
+
+local function civil_seconds(parts)
+  if not parts then return nil end
+  local previous_year = parts.year - 1
+  local days = previous_year * 365
+    + math_floor(previous_year / 4)
+    - math_floor(previous_year / 100)
+    + math_floor(previous_year / 400)
+    + (MONTH_DAYS_BEFORE[parts.month] or 0)
+    + parts.day - 1
+  if parts.month > 2 and is_leap_year(parts.year) then
+    days = days + 1
+  end
+  return days * 86400 + parts.hour * 3600 + parts.min * 60 + parts.sec
+end
+
+local function reset_countdown_text(value)
+  local parts = iso_time_parts(value)
+  if not parts then return "--" end
+  local now_parts = current_time_parts(parts.offset_seconds)
+  local now = civil_seconds(now_parts)
+  local target = civil_seconds(parts)
+  if not now or not target then
+    return string_format("@%02d:%02d", parts.hour, parts.min)
+  end
+  local remaining_seconds = target - now
+  if remaining_seconds <= 0 then return "due" end
+  local minutes = math_floor((remaining_seconds + 59) / 60)
+  local hours = math_floor(minutes / 60)
+  local remain = minutes % 60
+  if hours > 99 then return ">99h" end
+  return string_format("%dh %02dm", hours, remain)
+end
+
+local function reset_date_text(value)
+  local parts = iso_time_parts(value)
+  if not parts then return "--" end
+  return string_format("%02d-%02d %02d:%02d", parts.month, parts.day, parts.hour, parts.min)
 end
 
 local function percent_text(value)
@@ -338,9 +505,9 @@ local function provider_status_text(provider)
   return "WAIT"
 end
 
-local function provider_status_color(provider)
+local function provider_status_color(provider, accent)
   local status = type(provider) == "table" and provider.status or "waiting"
-  if status == "ok" then return C.green end
+  if status == "ok" then return accent or C.green end
   if status == "stale" then return C.yellow end
   if status == "error" then return C.red end
   return C.dim
@@ -351,40 +518,166 @@ local function build_header(root)
   APP.ui.header = header
   APP.ui.title = create_label(header, "AI Dashboard", FONT.title, C.text, 10, 8, 176)
   APP.ui.connection = create_label(header, "WAIT", FONT.small, C.yellow, 205, 10, 68, TEXT_ALIGN_RIGHT)
-  APP.ui.page_badge = create_label(header, "1/3", FONT.small, C.muted, 279, 10, 31, TEXT_ALIGN_RIGHT)
+  APP.ui.page_badge = create_label(header, "1/4", FONT.small, C.muted, 279, 10, 31, TEXT_ALIGN_RIGHT)
 end
 
-local function create_provider_card(parent, name, label, accent, y)
-  local card = create_panel(parent, 8, y, 304, 52, C.card, 10, C.line)
+local function create_provider_card(
+  parent,
+  name,
+  label,
+  accent,
+  secondary,
+  track_color,
+  card_color,
+  border_color,
+  y
+)
+  local card = create_panel(parent, 8, y, 304, 80, card_color or C.card, 12, border_color or C.line)
   local ui = {
     card = card,
     name = name,
     accent = accent,
+    secondary = secondary,
   }
-  ui.label = create_label(card, label, FONT.body, C.text, 10, 3, 86)
-  ui.status = create_label(card, "WAIT", FONT.tiny, C.dim, 211, 5, 80, TEXT_ALIGN_RIGHT)
-  ui.five_label = create_label(card, "5H", FONT.tiny, C.muted, 10, 22, 24)
-  ui.week_label = create_label(card, "7D", FONT.tiny, C.muted, 10, 37, 24)
-  ui.five_bar = create_progress(card, 38, 25, 204, 6, accent)
-  ui.week_bar = create_progress(card, 38, 40, 204, 6, accent)
-  ui.five_value = create_label(card, "--", FONT.tiny, C.dim, 247, 21, 44, TEXT_ALIGN_RIGHT)
-  ui.week_value = create_label(card, "--", FONT.tiny, C.dim, 247, 36, 44, TEXT_ALIGN_RIGHT)
+  ui.brand_bar = create_panel(card, 0, 0, 4, 80, accent, 2, nil)
+  ui.label = create_label(card, label, FONT.title, accent, 14, 4, 120)
+  ui.status = create_label(card, "WAIT", FONT.small, C.dim, 211, 6, 80, TEXT_ALIGN_RIGHT)
+  ui.five_label = create_label(card, "5H", FONT.body, secondary, 10, 27, 28)
+  ui.week_label = create_label(card, "7D", FONT.body, secondary, 10, 52, 28)
+  ui.five_bar = create_progress(card, 42, 33, 114, 8, accent, track_color)
+  ui.week_bar = create_progress(card, 42, 58, 114, 8, accent, track_color)
+  ui.five_value = create_label(card, "--", FONT.title, C.dim, 162, 26, 43, TEXT_ALIGN_RIGHT)
+  ui.week_value = create_label(card, "--", FONT.title, C.dim, 162, 51, 43, TEXT_ALIGN_RIGHT)
+  ui.five_reset = create_label(card, "--", FONT.small, secondary, 211, 29, 81, TEXT_ALIGN_RIGHT)
+  ui.week_reset = create_label(card, "--", FONT.small, secondary, 211, 54, 81, TEXT_ALIGN_RIGHT)
   APP.ui.providers[name] = ui
+end
+
+local function create_activity_robot(parent, name, label, x, theme, robot_style)
+  local ui = {
+    name = name,
+    accent = theme.accent,
+    secondary = theme.secondary,
+    border = theme.border,
+    robot_style = robot_style,
+    body_x = 48,
+    body_y = 50,
+    arm_left_x = 38,
+    arm_right_x = 100,
+    arm_y = 67,
+  }
+  ui.card = create_panel(parent, x, 4, 148, 150, theme.card, 12, theme.border)
+  ui.brand = create_label(ui.card, label, FONT.small, theme.accent, 10, 7, 82)
+  ui.state = create_label(ui.card, "IDLE", FONT.tiny, theme.secondary, 67, 8, 70, TEXT_ALIGN_RIGHT)
+  ui.detail = create_label(ui.card, "READY", FONT.tiny, theme.secondary, 8, 119, 132, TEXT_ALIGN_CENTER)
+
+  if lv_gif_create and lv_gif_set_src and file_exists(pet_sd_path(name, "idle")) then
+    ui.pet_gif = lv_gif_create(ui.card)
+    if ui.pet_gif and ui.pet_gif ~= 0 then
+      ui.uses_pet_gif = true
+      ui.pet_state = "idle"
+      disable_scroll(ui.pet_gif)
+      local pet_x = name == "claude" and 24 or 28
+      local pet_y = name == "claude" and 23 or 21
+      call(lv_obj_set_pos, ui.pet_gif, pet_x, pet_y)
+      if lv_img_set_size_mode and rawget(_G, "LV_IMG_SIZE_MODE_REAL") then
+        call(lv_img_set_size_mode, ui.pet_gif, rawget(_G, "LV_IMG_SIZE_MODE_REAL"))
+      end
+      call(lv_gif_set_src, ui.pet_gif, pet_lvgl_path(name, "idle"))
+      call(rawget(_G, "lv_obj_move_foreground"), ui.brand)
+      call(rawget(_G, "lv_obj_move_foreground"), ui.state)
+      call(rawget(_G, "lv_obj_move_foreground"), ui.detail)
+      return ui
+    end
+  end
+
+  ui.bubble = create_label(ui.card, "", FONT.title, theme.accent, 43, 25, 62, TEXT_ALIGN_CENTER)
+  ui.shadow = create_panel(ui.card, 35, 105, 78, 5, 0x080B0D, 5, nil)
+
+  local body_color = robot_style == "claude" and 0xF0D2C4 or 0xD8E8E4
+  local face_color = robot_style == "claude" and 0x3A211B or 0x08231C
+  local body_radius = robot_style == "claude" and 14 or 4
+  ui.body = create_panel(ui.card, ui.body_x, ui.body_y, 52, 46, body_color, body_radius, theme.accent)
+  ui.face = create_panel(ui.body, 7, 8, 38, 21, face_color, robot_style == "claude" and 9 or 2, nil)
+  ui.eye_left = create_panel(ui.face, 7, 7, 5, 5, theme.accent, 1, nil)
+  ui.eye_right = create_panel(ui.face, 26, 7, 5, 5, theme.accent, 1, nil)
+  ui.chest = create_panel(ui.body, 20, 35, 12, 4, theme.accent, 2, nil)
+  ui.arm_left = create_panel(ui.card, ui.arm_left_x, ui.arm_y, 10, 21, body_color, 4, theme.accent)
+  ui.arm_right = create_panel(ui.card, ui.arm_right_x, ui.arm_y, 10, 21, body_color, 4, theme.accent)
+  ui.leg_left = create_panel(ui.card, 57, 94, 10, 11, body_color, 3, theme.accent)
+  ui.leg_right = create_panel(ui.card, 81, 94, 10, 11, body_color, 3, theme.accent)
+  ui.spark_left = create_label(ui.card, "+", FONT.small, theme.accent, 15, 54, 18, TEXT_ALIGN_CENTER)
+  ui.spark_right = create_label(ui.card, "+", FONT.small, theme.accent, 115, 49, 18, TEXT_ALIGN_CENTER)
+
+  if robot_style == "claude" then
+    ui.ear_left = create_panel(ui.card, 43, 46, 10, 13, body_color, 6, theme.accent)
+    ui.ear_right = create_panel(ui.card, 95, 46, 10, 13, body_color, 6, theme.accent)
+  end
+
+  ui.work_pad = create_panel(ui.card, 33, 103, 82, 8, theme.border, robot_style == "claude" and 8 or 2, theme.accent)
+  ui.work_key_1 = create_panel(ui.work_pad, 8, 2, 17, 2, theme.accent, 1, nil)
+  ui.work_key_2 = create_panel(ui.work_pad, 31, 2, 20, 2, theme.accent, 1, nil)
+  ui.work_key_3 = create_panel(ui.work_pad, 57, 2, 17, 2, theme.accent, 1, nil)
+  return ui
+end
+
+local function build_activity_page(root)
+  local page = create_panel(root, 0, 34, 320, 206, C.bg, 0, nil)
+  APP.ui.pages[1] = page
+
+  local ui = { agents = {} }
+  APP.ui.activity = ui
+  ui.agents.claude = create_activity_robot(page, "claude", "CLAUDE", 8, {
+    accent = C.claude,
+    secondary = C.claude_secondary,
+    card = C.claude_card,
+    border = C.claude_line,
+  }, "claude")
+  ui.agents.codex = create_activity_robot(page, "codex", "CODEX", 164, {
+    accent = C.codex,
+    secondary = C.codex_secondary,
+    card = C.codex_card,
+    border = C.codex_line,
+  }, "codex")
+
+  ui.quota_panel = create_panel(page, 8, 160, 304, 33, C.card, 9, C.line)
+  ui.claude_quota = create_label(ui.quota_panel, "C  5H --  7D --", FONT.tiny, C.claude_secondary, 10, 10, 134)
+  create_panel(ui.quota_panel, 151, 7, 1, 19, C.line, 0, nil)
+  ui.codex_quota = create_label(ui.quota_panel, "X  5H --  7D --", FONT.tiny, C.codex_secondary, 161, 10, 133)
 end
 
 local function build_overview_page(root)
   local page = create_panel(root, 0, 34, 320, 206, C.bg, 0, nil)
-  APP.ui.pages[1] = page
-  create_provider_card(page, "claude", "Claude", C.violet, 3)
-  create_provider_card(page, "codex", "Codex", C.blue, 58)
-  create_provider_card(page, "gemini", "Gemini", C.cyan, 113)
+  APP.ui.pages[2] = page
+  create_provider_card(
+    page,
+    "claude",
+    "Claude",
+    C.claude,
+    C.claude_secondary,
+    C.claude_track,
+    C.claude_card,
+    C.claude_line,
+    4
+  )
+  create_provider_card(
+    page,
+    "codex",
+    "Codex",
+    C.codex,
+    C.codex_secondary,
+    C.codex_track,
+    C.codex_card,
+    C.codex_line,
+    88
+  )
   APP.ui.overview_footer = create_label(page, "LEFT/RIGHT PAGE   UP REFRESH", FONT.tiny, C.muted, 8, 177, 304, TEXT_ALIGN_CENTER)
   APP.ui.overview_updated = create_label(page, "Updated --", FONT.tiny, C.dim, 8, 190, 304, TEXT_ALIGN_CENTER)
 end
 
 local function build_cost_page(root)
   local page = create_panel(root, 0, 34, 320, 206, C.bg, 0, nil)
-  APP.ui.pages[2] = page
+  APP.ui.pages[3] = page
 
   local oracle = create_panel(page, 8, 4, 304, 102, C.card, 12, C.line)
   create_label(oracle, "ORACLE CLOUD", FONT.small, C.muted, 12, 9, 142)
@@ -403,7 +696,7 @@ end
 
 local function build_status_page(root)
   local page = create_panel(root, 0, 34, 320, 206, C.bg, 0, nil)
-  APP.ui.pages[3] = page
+  APP.ui.pages[4] = page
   local panel = create_panel(page, 8, 4, 304, 166, C.card, 12, C.line)
 
   APP.ui.system_state = create_label(panel, "MAC OFFLINE", FONT.large, C.red, 12, 12, 280)
@@ -419,7 +712,7 @@ local function build_status_page(root)
   APP.ui.system_failures = create_label(panel, "0", FONT.small, C.text, 220, 97, 70, TEXT_ALIGN_RIGHT)
   create_label(panel, "UPDATED", FONT.tiny, C.muted, 12, 124, 62)
   APP.ui.system_updated = create_label(panel, "--", FONT.small, C.text, 77, 121, 213)
-  APP.ui.system_message = create_label(panel, "Waiting for MiraBox Assistant", FONT.tiny, C.dim, 12, 145, 280)
+  APP.ui.system_message = create_label(panel, "Waiting for Mac service", FONT.tiny, C.dim, 12, 145, 280)
 
   APP.ui.status_footer = create_label(page, "LEFT/RIGHT PAGE   UP REFRESH", FONT.tiny, C.muted, 8, 181, 304, TEXT_ALIGN_CENTER)
   APP.ui.status_hint = create_label(page, "HOME EXIT", FONT.tiny, C.dim, 8, 194, 304, TEXT_ALIGN_CENTER)
@@ -433,6 +726,7 @@ local function build_ui()
   call(lv_obj_set_style_bg_opa, root, 255, MAIN_STYLE)
   disable_scroll(root)
   build_header(root)
+  build_activity_page(root)
   build_overview_page(root)
   build_cost_page(root)
   build_status_page(root)
@@ -445,24 +739,166 @@ local function update_provider(name, provider)
   local status = text_or(provider.status, "waiting")
   local five = tonumber_fn(provider.five_hour_percent)
   local weekly = tonumber_fn(provider.weekly_percent)
-  local five_color = quota_color(five, status)
-  local week_color = quota_color(weekly, status)
+  local five_color = quota_color(five, status, ui.accent)
+  local week_color = quota_color(weekly, status, ui.accent)
 
   set_text(ui.status, provider_status_text(provider))
-  style_text(ui.status, FONT.tiny, provider_status_color(provider), TEXT_ALIGN_RIGHT)
+  style_text(ui.status, FONT.small, provider_status_color(provider, ui.accent), TEXT_ALIGN_RIGHT)
   set_text(ui.five_value, percent_text(five))
   set_text(ui.week_value, percent_text(weekly))
-  style_text(ui.five_value, FONT.tiny, five_color, TEXT_ALIGN_RIGHT)
-  style_text(ui.week_value, FONT.tiny, week_color, TEXT_ALIGN_RIGHT)
+  set_text(ui.five_reset, reset_countdown_text(provider.five_hour_resets_at))
+  set_text(ui.week_reset, reset_date_text(provider.weekly_resets_at))
+  style_text(ui.five_value, FONT.title, five_color, TEXT_ALIGN_RIGHT)
+  style_text(ui.week_value, FONT.title, week_color, TEXT_ALIGN_RIGHT)
   set_progress(ui.five_bar, five or 0, five_color)
   set_progress(ui.week_bar, weekly or 0, week_color)
+end
+
+local function activity_state_color(state, accent, secondary)
+  if state == "waiting" then return C.yellow end
+  if state == "complete" then return C.green end
+  if state == "error" then return C.red end
+  if state == "idle" then return secondary or C.muted end
+  return accent or C.green
+end
+
+local function activity_detail_text(activity)
+  local event = text_or(activity.event, "idle")
+  local tool_kind = text_or(activity.tool_kind, "")
+  if event == "prompt" then return "PROMPT RECEIVED" end
+  if event == "tool_start" then return "USING " .. (tool_kind ~= "" and tool_kind:upper() or "TOOL") end
+  if event == "tool_done" then return "TOOL COMPLETE" end
+  if event == "permission" then return "NEEDS APPROVAL" end
+  if event == "notification" then return "NEEDS ATTENTION" end
+  if event == "stop" then return "TURN COMPLETE" end
+  if event == "failure" then return "TURN FAILED" end
+  return APP.state.activity_available and "READY" or "WAITING FOR ACTIVITY"
+end
+
+local function activity_for_source(name)
+  local document = type(APP.state.activity) == "table" and APP.state.activity or {}
+  local sources = type(document.sources) == "table" and document.sources or {}
+  local activity = type(sources[name]) == "table" and sources[name] or nil
+  if activity then return activity end
+  if document.source == name then return document end
+  return { state = "idle", source = name, event = "idle", active_sessions = 0 }
+end
+
+local function refresh_agent_activity(ui, activity)
+  if not ui then return end
+  local state = text_or(activity.state, "idle")
+  local valid = {
+    idle = true,
+    thinking = true,
+    working = true,
+    waiting = true,
+    complete = true,
+    error = true,
+  }
+  if not valid[state] then state = "idle" end
+  local color = activity_state_color(state, ui.accent, ui.secondary)
+  local active_sessions = tonumber_fn(activity.active_sessions) or 0
+  local detail = activity_detail_text(activity)
+  if active_sessions > 1 then
+    detail = detail .. "  +" .. tostring_fn(active_sessions - 1)
+  end
+
+  set_text(ui.state, state:upper())
+  set_text(ui.detail, detail)
+  style_text(ui.state, FONT.tiny, color, TEXT_ALIGN_RIGHT)
+  style_text(ui.detail, FONT.tiny, state == "idle" and ui.secondary or color, TEXT_ALIGN_CENTER)
+  if ui.uses_pet_gif then
+    if state ~= ui.pet_state and file_exists(pet_sd_path(ui.name, state)) then
+      call(lv_gif_set_src, ui.pet_gif, pet_lvgl_path(ui.name, state))
+      ui.pet_state = state
+    end
+    return
+  end
+  call(lv_obj_set_style_border_color, ui.body, color, MAIN_STYLE)
+  call(lv_obj_set_style_border_color, ui.arm_left, color, MAIN_STYLE)
+  call(lv_obj_set_style_border_color, ui.arm_right, color, MAIN_STYLE)
+  call(lv_obj_set_style_border_color, ui.work_pad, color, MAIN_STYLE)
+  call(lv_obj_set_style_bg_color, ui.eye_left, color, MAIN_STYLE)
+  call(lv_obj_set_style_bg_color, ui.eye_right, color, MAIN_STYLE)
+  call(lv_obj_set_style_bg_color, ui.chest, color, MAIN_STYLE)
+end
+
+local function refresh_activity_ui()
+  local ui = APP.ui.activity
+  if not ui or not ui.agents then return end
+  refresh_agent_activity(ui.agents.claude, activity_for_source("claude"))
+  refresh_agent_activity(ui.agents.codex, activity_for_source("codex"))
+
+  local snap = APP.state.snapshot or {}
+  local usage = type(snap.usage) == "table" and snap.usage or {}
+  local claude = type(usage.claude) == "table" and usage.claude or {}
+  local codex = type(usage.codex) == "table" and usage.codex or {}
+  set_text(ui.claude_quota, "C  5H " .. percent_text(claude.five_hour_percent) .. "  7D " .. percent_text(claude.weekly_percent))
+  set_text(ui.codex_quota, "X  5H " .. percent_text(codex.five_hour_percent) .. "  7D " .. percent_text(codex.weekly_percent))
+end
+
+local function animate_agent_activity(ui, activity, frame)
+  if not ui then return end
+  if ui.uses_pet_gif then return end
+  local state = text_or(activity.state, "idle")
+  local color = activity_state_color(state, ui.accent, ui.secondary)
+  local phase = frame % 4
+  local body_y = ui.body_y
+  local left_arm_y = ui.arm_y
+  local right_arm_y = ui.arm_y
+  local bubble = ""
+  local blink = frame % 24 == 0
+
+  if state == "thinking" then
+    body_y = ui.body_y - 1 + (phase >= 2 and 1 or 0)
+    bubble = string.rep(".", (frame % 3) + 1)
+  elseif state == "working" then
+    body_y = ui.body_y - 1
+    left_arm_y = phase < 2 and ui.arm_y + 3 or ui.arm_y - 3
+    right_arm_y = phase < 2 and ui.arm_y - 3 or ui.arm_y + 3
+    bubble = ui.robot_style == "claude" and "*" or "_"
+  elseif state == "waiting" then
+    bubble = phase < 2 and "!" or ""
+  elseif state == "complete" then
+    body_y = phase < 2 and ui.body_y - 3 or ui.body_y
+    bubble = "OK"
+  elseif state == "error" then
+    bubble = phase < 2 and "!" or "ERR"
+  else
+    body_y = frame % 16 < 8 and ui.body_y or ui.body_y + 1
+  end
+
+  call(lv_obj_set_pos, ui.body, ui.body_x, body_y)
+  call(lv_obj_set_pos, ui.arm_left, ui.arm_left_x, left_arm_y)
+  call(lv_obj_set_pos, ui.arm_right, ui.arm_right_x, right_arm_y)
+  call(lv_obj_set_height, ui.eye_left, blink and 2 or 5)
+  call(lv_obj_set_height, ui.eye_right, blink and 2 or 5)
+  set_text(ui.bubble, bubble)
+  style_text(ui.bubble, FONT.title, color, TEXT_ALIGN_CENTER)
+  set_visible(ui.work_pad, state == "working")
+  set_visible(ui.spark_left, state == "complete" and phase < 2)
+  set_visible(ui.spark_right, state == "complete" and phase >= 2)
+
+  local key_color = state == "working" and (phase < 2 and ui.accent or ui.secondary) or ui.border
+  call(lv_obj_set_style_bg_color, ui.work_key_1, key_color, MAIN_STYLE)
+  call(lv_obj_set_style_bg_color, ui.work_key_2, key_color, MAIN_STYLE)
+  call(lv_obj_set_style_bg_color, ui.work_key_3, key_color, MAIN_STYLE)
+end
+
+local function animate_activity()
+  local ui = APP.ui.activity
+  if not ui or not ui.agents then return end
+  APP.state.activity_frame = ((APP.state.activity_frame or 0) + 1) % 240
+  local frame = APP.state.activity_frame
+  animate_agent_activity(ui.agents.claude, activity_for_source("claude"), frame)
+  animate_agent_activity(ui.agents.codex, activity_for_source("codex"), frame + 2)
 end
 
 local function refresh_page_visibility()
   for index = 1, APP.PAGE_COUNT do
     set_visible(APP.ui.pages[index], index == APP.state.page)
   end
-  local titles = { "AI Usage", "Cost & Weather", "Connection" }
+  local titles = { "AI Activity", "AI Usage", "Cost & Weather", "Connection" }
   set_text(APP.ui.title, titles[APP.state.page] or "AI Dashboard")
   set_text(APP.ui.page_badge, tostring_fn(APP.state.page) .. "/" .. tostring_fn(APP.PAGE_COUNT))
 end
@@ -478,8 +914,13 @@ local function refresh_header()
     if APP.state.last_success_ms then
       age = math_max(0, math_floor((now_ms() - APP.state.last_success_ms) / 1000))
     end
-    label = age <= 2 and "LIVE" or tostring_fn(age) .. "s"
-    color = age <= APP.config.poll_seconds * 2 and C.green or C.yellow
+    if age <= APP.config.poll_seconds * 2 then
+      label = "LIVE"
+      color = C.green
+    else
+      label = tostring_fn(age) .. "s"
+      color = C.yellow
+    end
   end
   set_text(APP.ui.connection, label)
   style_text(APP.ui.connection, FONT.small, color, TEXT_ALIGN_RIGHT)
@@ -491,7 +932,7 @@ local function refresh_ui()
   local usage = type(snap.usage) == "table" and snap.usage or {}
   update_provider("claude", usage.claude)
   update_provider("codex", usage.codex)
-  update_provider("gemini", usage.gemini)
+  refresh_activity_ui()
 
   local oracle = type(snap.oracle_cost) == "table" and snap.oracle_cost or {}
   local oracle_status = text_or(oracle.status, "waiting")
@@ -521,7 +962,7 @@ local function refresh_ui()
   set_text(APP.ui.system_http, APP.state.last_http_code and tostring_fn(APP.state.last_http_code) or "--")
   set_text(APP.ui.system_failures, tostring_fn(APP.state.failures or 0))
   set_text(APP.ui.system_updated, updated)
-  set_text(APP.ui.system_message, online and "MiraBox Assistant is reachable" or text_or(APP.state.last_error, "waiting"))
+  set_text(APP.ui.system_message, online and "Mac service is reachable" or text_or(APP.state.last_error, "waiting"))
 
   refresh_page_visibility()
   refresh_header()
@@ -538,6 +979,50 @@ local function handle_snapshot(doc)
   APP.state.last_error = nil
   APP.state.last_success_ms = now_ms()
   return true
+end
+
+local function handle_activity(doc)
+  if type(doc) ~= "table" or doc.ok ~= true or tonumber_fn(doc.schema_version) ~= 1 then
+    return false
+  end
+  local valid = {
+    idle = true,
+    thinking = true,
+    working = true,
+    waiting = true,
+    complete = true,
+    error = true,
+  }
+  if not valid[doc.state] then return false end
+  APP.state.activity = doc
+  APP.state.activity_available = true
+  APP.state.activity_last_success_ms = now_ms()
+  return true
+end
+
+local function fetch_activity()
+  if not APP.running or APP.state.activity_inflight then return end
+  if not http or not http.get then return end
+  APP.state.activity_inflight = true
+
+  local headers = { ["Accept"] = "application/json" }
+  if APP.config.access_token and APP.config.access_token ~= "" then
+    headers["Authorization"] = "Bearer " .. APP.config.access_token
+  end
+  local options = {
+    headers = headers,
+    timeout = 2500,
+    max_redirects = 1,
+  }
+
+  http.get(api_url("/v1/activity"), options, function(code, body)
+    if not APP.running then return end
+    APP.state.activity_inflight = false
+    if code == 200 and type(body) == "string" then
+      handle_activity(decode_json(body))
+    end
+    refresh_activity_ui()
+  end)
 end
 
 local function fetch_status(force)
@@ -663,6 +1148,22 @@ local function start_timers()
     end
   end)
 
+  local activity_poll = tmr.create()
+  APP.timers.activity_poll = activity_poll
+  activity_poll:alarm(APP.config.activity_poll_ms, tmr.ALARM_AUTO, function()
+    if APP.running then
+      fetch_activity()
+    end
+  end)
+
+  local activity_animation = tmr.create()
+  APP.timers.activity_animation = activity_animation
+  activity_animation:alarm(250, tmr.ALARM_AUTO, function()
+    if APP.running then
+      animate_activity()
+    end
+  end)
+
   local tick = tmr.create()
   APP.timers.tick = tick
   tick:alarm(1000, tmr.ALARM_AUTO, function()
@@ -672,6 +1173,14 @@ local function start_timers()
       if age > math_max(15000, APP.config.poll_seconds * 4000) then
         APP.state.online = false
         APP.state.last_error = "connection stale"
+      end
+    end
+    if APP.state.activity_available and APP.state.activity_last_success_ms then
+      local activity_age = now_ms() - APP.state.activity_last_success_ms
+      if activity_age > math_max(10000, APP.config.activity_poll_ms * 8) then
+        APP.state.activity_available = false
+        APP.state.activity = { state = "idle", source = "codex", event = "idle" }
+        refresh_activity_ui()
       end
     end
     refresh_header()
@@ -712,3 +1221,4 @@ bind_keys()
 start_timers()
 refresh_ui()
 fetch_status(true)
+fetch_activity()

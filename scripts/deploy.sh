@@ -25,6 +25,7 @@ Options:
   -h, --help      Show this help
 
 Without --config, an existing device config.json is preserved.
+If package/pets exists, generated Petdex GIFs are uploaded as local assets.
 EOF
 }
 
@@ -96,6 +97,22 @@ upload_file() {
     >/dev/null
 }
 
+ensure_remote_dir() {
+  local path="$1"
+  if ((DRY_RUN)); then
+    printf 'ensure %s\n' "${path}"
+    return
+  fi
+  if ! curl --fail --silent --output /dev/null \
+    "${DEVICE}/devtools/api/stat?path=${path}"; then
+    printf 'create %s\n' "${path}"
+    curl --fail-with-body --silent --show-error \
+      --request POST \
+      "${DEVICE}/devtools/api/mkdir?path=${path}" \
+      >/dev/null
+  fi
+}
+
 if ((!DRY_RUN)); then
   if ! curl --fail --silent --output /dev/null \
     "${DEVICE}/devtools/api/stat?path=${REMOTE_DIR}"; then
@@ -110,6 +127,23 @@ fi
 for name in "${PUBLIC_FILES[@]}"; do
   upload_file "${PACKAGE_DIR}/${name}" "${name}"
 done
+
+if [[ -d "${PACKAGE_DIR}/pets" ]]; then
+  ensure_remote_dir "${REMOTE_DIR}/pets"
+  for provider in claude codex; do
+    if [[ -d "${PACKAGE_DIR}/pets/${provider}" ]]; then
+      ensure_remote_dir "${REMOTE_DIR}/pets/${provider}"
+      while IFS= read -r source; do
+        upload_file "${source}" "pets/${provider}/$(basename -- "${source}")"
+      done < <(find "${PACKAGE_DIR}/pets/${provider}" -maxdepth 1 -type f -name '*.gif' -print | sort)
+    fi
+  done
+  if [[ -f "${PACKAGE_DIR}/pets/attribution.json" ]]; then
+    upload_file "${PACKAGE_DIR}/pets/attribution.json" "pets/attribution.json"
+  fi
+else
+  printf 'skip optional Petdex assets (run scripts/prepare-petdex-assets.py first)\n'
+fi
 
 if [[ -n "${CONFIG}" ]]; then
   upload_file "${CONFIG}" "config.json"

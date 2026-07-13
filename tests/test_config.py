@@ -10,6 +10,8 @@ class ConfigTests(unittest.TestCase):
         config = load_config(Path("mac/config.example.json"))
         self.assertEqual(config.usage.refresh_seconds, 1800)
         self.assertTrue(config.usage.claude_enabled)
+        self.assertTrue(config.usage.codex_enabled)
+        self.assertFalse(config.usage.gemini_enabled)
         self.assertFalse(config.weather.enabled)
         self.assertEqual(config.server.port, 8788)
         self.assertEqual(config.server.access_token, "")

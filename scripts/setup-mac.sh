@@ -8,6 +8,7 @@ PYTHON_BIN=""
 CONFIG_PATH="${PROJECT_DIR}/mac/config.json"
 WITH_ORACLE=0
 INSTALL_SERVICE=0
+INSTALL_HOOKS=0
 
 usage() {
   cat <<'EOF'
@@ -16,6 +17,7 @@ Usage: setup-mac.sh [options]
 Options:
   --with-oracle      Install the optional OCI SDK
   --install-service  Install and start the per-user LaunchAgent after setup
+  --install-hooks    Merge Claude Code and Codex CLI activity hooks
   -h, --help         Show this help
 
 Environment:
@@ -27,6 +29,7 @@ while (($#)); do
   case "$1" in
     --with-oracle) WITH_ORACLE=1 ;;
     --install-service) INSTALL_SERVICE=1 ;;
+    --install-hooks) INSTALL_HOOKS=1 ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'setup: unknown option: %s\n' "$1" >&2; exit 1 ;;
   esac
@@ -69,6 +72,10 @@ else
 fi
 "${PROJECT_DIR}/.venv/bin/holocubic-dashboard" check-config --config "${CONFIG_PATH}"
 
+if ((INSTALL_HOOKS)); then
+  "${PYTHON_BIN}" "${PROJECT_DIR}/scripts/manage-activity-hooks.py" install
+fi
+
 if ((INSTALL_SERVICE)); then
   "${PROJECT_DIR}/.venv/bin/holocubic-dashboard" install-service --config "${CONFIG_PATH}"
 else
@@ -80,5 +87,7 @@ Mac environment is ready.
    ${PROJECT_DIR}/.venv/bin/holocubic-dashboard serve --config ${CONFIG_PATH}
 3. Install at login when ready:
    ${PROJECT_DIR}/.venv/bin/holocubic-dashboard install-service --config ${CONFIG_PATH}
+4. Install Claude Code and Codex CLI activity hooks:
+   ${PROJECT_DIR}/scripts/manage-activity-hooks.py install
 EOF
 fi

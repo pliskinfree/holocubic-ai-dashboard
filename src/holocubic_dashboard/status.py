@@ -62,6 +62,8 @@ def _usage_report_payload(report: Optional[UsageReport]) -> dict[str, Any]:
         "status": _status_label(report.error, report.stale, bool(report.windows)),
         "five_hour_percent": _percent(five_hour.remaining_percent if five_hour else None),
         "weekly_percent": _percent(weekly.remaining_percent if weekly else None),
+        "five_hour_resets_at": _datetime_to_json(five_hour.resets_at if five_hour else None),
+        "weekly_resets_at": _datetime_to_json(weekly.resets_at if weekly else None),
         "updated_at": _datetime_to_json(report.updated_at),
         "stale": report.stale,
         "plan_type": _safe_plan(report.plan_type),
@@ -103,6 +105,7 @@ def _weather_payload(snapshot: Optional[WeatherSnapshot]) -> dict[str, Any]:
 def _empty_status() -> dict[str, Any]:
     return {
         "status": "waiting", "five_hour_percent": None, "weekly_percent": None,
+        "five_hour_resets_at": None, "weekly_resets_at": None,
         "updated_at": None, "stale": False, "plan_type": None,
     }
 

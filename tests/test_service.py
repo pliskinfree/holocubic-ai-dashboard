@@ -17,7 +17,10 @@ class StaticProvider(UsageProvider):
     def fetch(self) -> UsageReport:
         return UsageReport(
             provider=self.name,
-            windows=(UsageWindow("5H", 72, 28, None), UsageWindow("7D", 51, 49, None)),
+            windows=(
+                UsageWindow("5H", 72, 28, datetime(2026, 7, 12, 1, 30)),
+                UsageWindow("7D", 51, 49, datetime(2026, 7, 16, 8, 0)),
+            ),
             updated_at=datetime.now(),
             plan_type="max",
         )
@@ -39,6 +42,8 @@ class ServiceTests(unittest.TestCase):
             with urllib.request.urlopen(f"http://127.0.0.1:{service.remote_server.port}/v1/status", timeout=5) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             self.assertEqual(payload["usage"]["claude"]["five_hour_percent"], 72)
+            self.assertIn("2026-07-12T01:30", payload["usage"]["claude"]["five_hour_resets_at"])
+            self.assertIn("2026-07-16T08:00", payload["usage"]["claude"]["weekly_resets_at"])
             self.assertEqual(payload["service"]["status"], "running")
             self.assertEqual(payload["schema_version"], 1)
             service.stop()

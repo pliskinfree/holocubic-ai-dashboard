@@ -3,7 +3,7 @@
     "refresh_seconds": 1800,
     "claude_enabled": true,
     "codex_enabled": true,
-    "gemini_enabled": true
+    "gemini_enabled": false
   },
   "weather": {
     "enabled": false,

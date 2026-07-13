@@ -11,7 +11,7 @@ class UsageConfig:
     refresh_seconds: int = 1800
     claude_enabled: bool = True
     codex_enabled: bool = True
-    gemini_enabled: bool = True
+    gemini_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,7 @@ def parse_config(data: Mapping[str, Any]) -> AppConfig:
         refresh_seconds=_bounded_int(usage_data.get("refresh_seconds", 1800), "usage.refresh_seconds", 60, 86400),
         claude_enabled=_bool(usage_data.get("claude_enabled", True), "usage.claude_enabled"),
         codex_enabled=_bool(usage_data.get("codex_enabled", True), "usage.codex_enabled"),
-        gemini_enabled=_bool(usage_data.get("gemini_enabled", True), "usage.gemini_enabled"),
+        gemini_enabled=_bool(usage_data.get("gemini_enabled", False), "usage.gemini_enabled"),
     )
 
     _reject_unknown(

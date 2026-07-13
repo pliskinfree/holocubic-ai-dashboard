@@ -11,7 +11,9 @@ from typing import Optional
 from holocubic_dashboard.config import RemoteDisplayConfig
 from holocubic_dashboard.remote_display import (
     RemoteDisplayServer,
+    build_remote_activity_payload,
     build_remote_status_payload,
+    load_remote_activity_payload,
     load_remote_status_payload,
 )
 
@@ -26,6 +28,8 @@ def sample_status() -> dict:
                 "status": "ok",
                 "five_hour_percent": 79,
                 "weekly_percent": 67,
+                "five_hour_resets_at": "2026-07-12T01:30:00+08:00",
+                "weekly_resets_at": "2026-07-16T08:00:00+08:00",
                 "updated_at": "2026-07-11T18:22:16+08:00",
                 "stale": False,
                 "last_error": "secret detail",
@@ -83,6 +87,8 @@ class BuildRemoteStatusPayloadTests(unittest.TestCase):
         self.assertEqual(payload["service"], {"status": "running"})
         self.assertEqual(payload["usage"]["claude"]["five_hour_percent"], 79)
         self.assertEqual(payload["usage"]["claude"]["plan_type"], "max")
+        self.assertEqual(payload["usage"]["claude"]["five_hour_resets_at"], "2026-07-12T01:30:00+08:00")
+        self.assertEqual(payload["usage"]["claude"]["weekly_resets_at"], "2026-07-16T08:00:00+08:00")
         self.assertEqual(payload["usage"]["codex"]["status"], "stale")
         self.assertTrue(payload["usage"]["codex"]["stale"])
         self.assertIsNone(payload["usage"]["gemini"]["five_hour_percent"])
@@ -138,6 +144,89 @@ class LoadRemoteStatusPayloadTests(unittest.TestCase):
                     self.assertNotIn(str(status_file), json.dumps(payload))
 
 
+class RemoteActivityPayloadTests(unittest.TestCase):
+    def test_selects_highest_priority_live_session_and_strips_secrets(self) -> None:
+        raw = {
+            "revision": 7,
+            "prompt": "top secret",
+            "sessions": {
+                "hash-a": {
+                    "state": "thinking",
+                    "source": "codex",
+                    "event": "prompt",
+                    "project": "safe-name",
+                    "updated_at": "2026-07-13T01:00:00+08:00",
+                    "updated_at_epoch": 90,
+                    "expires_at_epoch": 200,
+                    "tool_input": {"command": "rm private"},
+                },
+                "hash-b": {
+                    "state": "working",
+                    "source": "codex",
+                    "event": "tool_start",
+                    "tool_kind": "shell",
+                    "project": "safe_name",
+                    "updated_at": "2026-07-13T01:00:01+08:00",
+                    "updated_at_epoch": 91,
+                    "expires_at_epoch": 200,
+                    "cwd": "/private/example/client",
+                },
+            },
+        }
+        payload = build_remote_activity_payload(raw, now_epoch=100)
+        self.assertEqual(payload["state"], "working")
+        self.assertEqual(payload["tool_kind"], "shell")
+        self.assertEqual(payload["active_sessions"], 2)
+        self.assertEqual(payload["sources"]["codex"]["state"], "working")
+        self.assertEqual(payload["sources"]["claude"]["state"], "idle")
+        text = json.dumps(payload)
+        for secret in ("top secret", "rm private", "/private/example", "hash-a", "hash-b"):
+            self.assertNotIn(secret, text)
+
+    def test_missing_invalid_or_expired_activity_is_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            activity_file = Path(temp_dir) / "activity.json"
+            for content in (None, "not json", "[]"):
+                if content is not None:
+                    activity_file.write_text(content, encoding="utf-8")
+                status, payload = load_remote_activity_payload(activity_file)
+                self.assertEqual(status, 200)
+                self.assertEqual(payload["state"], "idle")
+                self.assertEqual(payload["active_sessions"], 0)
+                self.assertEqual(payload["sources"]["claude"]["state"], "idle")
+                self.assertEqual(payload["sources"]["codex"]["state"], "idle")
+
+    def test_reports_claude_and_codex_independently(self) -> None:
+        raw = {
+            "revision": 9,
+            "sessions": {
+                "claude-hash": {
+                    "state": "working",
+                    "source": "claude",
+                    "event": "tool_start",
+                    "tool_kind": "edit",
+                    "updated_at": "2026-07-13T02:00:00+08:00",
+                    "updated_at_epoch": 101,
+                    "expires_at_epoch": 200,
+                },
+                "codex-hash": {
+                    "state": "thinking",
+                    "source": "codex",
+                    "event": "prompt",
+                    "updated_at": "2026-07-13T01:59:59+08:00",
+                    "updated_at_epoch": 100,
+                    "expires_at_epoch": 200,
+                },
+            },
+        }
+        payload = build_remote_activity_payload(raw, now_epoch=110)
+        self.assertEqual(payload["sources"]["claude"]["state"], "working")
+        self.assertEqual(payload["sources"]["claude"]["tool_kind"], "edit")
+        self.assertEqual(payload["sources"]["codex"]["state"], "thinking")
+        self.assertEqual(payload["sources"]["claude"]["active_sessions"], 1)
+        self.assertEqual(payload["sources"]["codex"]["active_sessions"], 1)
+
+
 class RemoteDisplayServerTests(unittest.TestCase):
     def _start_server(self, token: str = "") -> tuple[RemoteDisplayServer, str, Path]:
         temp_dir = tempfile.TemporaryDirectory()
@@ -181,6 +270,34 @@ class RemoteDisplayServerTests(unittest.TestCase):
         for needle in ("pid", "path", "identity_label", "last_error"):
             self.assertNotIn(needle, text)
 
+    def test_activity_endpoint_returns_sanitized_payload(self) -> None:
+        _, base_url, status_file = self._start_server()
+        status_file.with_name("activity.json").write_text(
+            json.dumps(
+                {
+                    "revision": 3,
+                    "sessions": {
+                        "private-session": {
+                            "state": "working",
+                            "source": "codex",
+                            "event": "tool_start",
+                            "tool_kind": "edit",
+                            "updated_at": "2026-07-13T01:00:00+08:00",
+                            "updated_at_epoch": time.time(),
+                            "expires_at_epoch": time.time() + 60,
+                            "prompt": "secret prompt",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        status, payload = self._get(f"{base_url}/v1/activity")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["state"], "working")
+        self.assertEqual(payload["tool_kind"], "edit")
+        self.assertNotIn("secret", json.dumps(payload))
+
     def test_unknown_path_returns_404(self) -> None:
         _, base_url, _ = self._start_server()
         status, payload = self._get(f"{base_url}/nope")
@@ -205,6 +322,11 @@ class RemoteDisplayServerTests(unittest.TestCase):
         status, payload = self._get(f"{base_url}/v1/status", token="secret")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
+        status, _ = self._get(f"{base_url}/v1/activity")
+        self.assertEqual(status, 401)
+        status, payload = self._get(f"{base_url}/v1/activity", token="secret")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["state"], "idle")
         status, _ = self._get(f"{base_url}/health")
         self.assertEqual(status, 200)
 

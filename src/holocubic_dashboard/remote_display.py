@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -16,9 +17,38 @@ SERVICE_NAME = "holocubic-ai-dashboard"
 # pid, hardware paths, raw provider errors, and identity labels; those must
 # never leave the machine, so payloads are built by picking known-safe fields
 # rather than deleting known-bad ones.
-_USAGE_FIELDS = ("status", "five_hour_percent", "weekly_percent", "updated_at", "stale", "plan_type")
+_USAGE_FIELDS = (
+    "status",
+    "five_hour_percent",
+    "weekly_percent",
+    "five_hour_resets_at",
+    "weekly_resets_at",
+    "updated_at",
+    "stale",
+    "plan_type",
+)
 _ORACLE_FIELDS = ("status", "currency", "yesterday_amount", "month_to_date_amount", "updated_at", "stale")
 _WEATHER_FIELDS = ("status", "location", "temperature_c", "condition", "updated_at", "stale")
+_ACTIVITY_STATES = {"idle", "thinking", "working", "waiting", "complete", "error"}
+_ACTIVITY_EVENTS = {
+    "idle",
+    "prompt",
+    "tool_start",
+    "tool_done",
+    "permission",
+    "notification",
+    "stop",
+    "failure",
+}
+_ACTIVITY_TOOLS = {"shell", "edit", "tool", "other"}
+_ACTIVITY_PRIORITY = {
+    "error": 5,
+    "waiting": 4,
+    "working": 3,
+    "thinking": 2,
+    "complete": 1,
+    "idle": 0,
+}
 
 
 def build_remote_status_payload(raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -48,6 +78,68 @@ def load_remote_status_payload(status_file: Path) -> tuple[int, dict[str, Any]]:
     return 200, build_remote_status_payload(raw)
 
 
+def build_remote_activity_payload(
+    raw: Mapping[str, Any], *, now_epoch: Optional[float] = None
+) -> dict[str, Any]:
+    now = time.time() if now_epoch is None else now_epoch
+    sessions = raw.get("sessions")
+    candidates: list[Mapping[str, Any]] = []
+    if isinstance(sessions, Mapping):
+        for value in sessions.values():
+            if not isinstance(value, Mapping):
+                continue
+            state = value.get("state")
+            if state not in _ACTIVITY_STATES:
+                continue
+            try:
+                expires_at = float(value.get("expires_at_epoch") or 0)
+            except (TypeError, ValueError):
+                continue
+            if expires_at > now:
+                candidates.append(value)
+
+    revision = raw.get("revision")
+    revision = (
+        revision
+        if isinstance(revision, int) and not isinstance(revision, bool) and revision >= 0
+        else 0
+    )
+    selected = max(candidates, key=_activity_sort_key, default=None)
+    aggregate = _activity_session_payload(
+        selected,
+        source=str(selected.get("source")) if selected is not None else "codex",
+        active_sessions=len(candidates),
+    )
+    return {
+        "ok": True,
+        "schema_version": SCHEMA_VERSION,
+        "revision": revision,
+        **aggregate,
+        "sources": {
+            source: _activity_session_payload(
+                max(
+                    (item for item in candidates if item.get("source") == source),
+                    key=_activity_sort_key,
+                    default=None,
+                ),
+                source=source,
+                active_sessions=sum(1 for item in candidates if item.get("source") == source),
+            )
+            for source in ("claude", "codex")
+        },
+    }
+
+
+def load_remote_activity_payload(activity_file: Path) -> tuple[int, dict[str, Any]]:
+    try:
+        raw = json.loads(activity_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, Mapping):
+        raw = {}
+    return 200, build_remote_activity_payload(raw)
+
+
 def _status_unavailable() -> dict[str, Any]:
     return {"ok": False, "schema_version": SCHEMA_VERSION, "error": "status_unavailable"}
 
@@ -66,10 +158,65 @@ def _pick(section: Any, fields: tuple[str, ...]) -> dict[str, Any]:
     return picked
 
 
+def _safe_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _activity_sort_key(item: Mapping[str, Any]) -> tuple[int, float]:
+    return (
+        _ACTIVITY_PRIORITY.get(str(item.get("state")), 0),
+        _safe_float(item.get("updated_at_epoch")),
+    )
+
+
+def _activity_session_payload(
+    session: Optional[Mapping[str, Any]], *, source: str, active_sessions: int
+) -> dict[str, Any]:
+    safe_source = source if source in {"claude", "codex"} else "codex"
+    if session is None:
+        return {
+            "state": "idle",
+            "source": safe_source,
+            "event": "idle",
+            "tool_kind": None,
+            "project": None,
+            "updated_at": None,
+            "active_sessions": active_sessions,
+        }
+    event = session.get("event")
+    tool_kind = session.get("tool_kind")
+    updated_at = session.get("updated_at")
+    return {
+        "state": str(session.get("state")),
+        "source": safe_source,
+        "event": event if event in _ACTIVITY_EVENTS else "idle",
+        "tool_kind": tool_kind if tool_kind in _ACTIVITY_TOOLS else None,
+        "project": _safe_project(session.get("project")),
+        "updated_at": updated_at if isinstance(updated_at, str) and len(updated_at) <= 64 else None,
+        "active_sessions": active_sessions,
+    }
+
+
+def _safe_project(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = "".join(character for character in value if character.isalnum() or character in "_-")[:24]
+    return cleaned or None
+
+
 class RemoteDisplayServer:
-    def __init__(self, config: RemoteDisplayConfig, status_file: Path) -> None:
+    def __init__(
+        self,
+        config: RemoteDisplayConfig,
+        status_file: Path,
+        activity_file: Optional[Path] = None,
+    ) -> None:
         self.config = config
         self.status_file = status_file
+        self.activity_file = activity_file or status_file.with_name("activity.json")
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -80,7 +227,7 @@ class RemoteDisplayServer:
         return int(self._httpd.server_address[1])
 
     def start(self) -> None:
-        handler = _build_handler(self.config.access_token, self.status_file)
+        handler = _build_handler(self.config.access_token, self.status_file, self.activity_file)
         httpd = ThreadingHTTPServer((self.config.host, self.config.port), handler)
         httpd.daemon_threads = True
         thread = threading.Thread(target=httpd.serve_forever, name="remote-display-http", daemon=True)
@@ -99,7 +246,9 @@ class RemoteDisplayServer:
         self._thread = None
 
 
-def _build_handler(access_token: str, status_file: Path) -> type[BaseHTTPRequestHandler]:
+def _build_handler(
+    access_token: str, status_file: Path, activity_file: Path
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
             path = self.path.split("?", 1)[0].rstrip("/") or "/"
@@ -111,6 +260,13 @@ def _build_handler(access_token: str, status_file: Path) -> type[BaseHTTPRequest
                     _send_json(self, 401, {"ok": False, "error": "unauthorized"})
                     return
                 status, payload = load_remote_status_payload(status_file)
+                _send_json(self, status, payload)
+                return
+            if path == "/v1/activity":
+                if not self._authorized():
+                    _send_json(self, 401, {"ok": False, "error": "unauthorized"})
+                    return
+                status, payload = load_remote_activity_payload(activity_file)
                 _send_json(self, status, payload)
                 return
             _send_json(self, 404, {"ok": False, "error": "not_found"})
